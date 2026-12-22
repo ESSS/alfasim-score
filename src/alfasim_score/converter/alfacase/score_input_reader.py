@@ -4,6 +4,7 @@ from typing import List
 from typing import Union
 
 import json
+import warnings
 from barril.units import Array
 from barril.units import Scalar
 from pathlib import Path
@@ -340,6 +341,22 @@ class ScoreInputReader:
         """Read data for the operation type configured in SCORE input file."""
         return OperationType(self.input_content["operation"]["type"])
 
+    def _read_operation_fluid_name(self) -> str:
+        """
+        Read the name of the operation fluid, which is also the name of its PVT table.
+
+        SCORE selects the PVT table by ``operation.thermal_data.fluid``, even when
+        ``operation.data.fluid_type`` has a different fluid.
+        """
+        fluid_name = self.input_content["operation"]["thermal_data"]["fluid"]
+        operation_data_fluid = self.input_content["operation"]["data"].get("fluid_type")
+        if operation_data_fluid is not None and operation_data_fluid != fluid_name:
+            warnings.warn(
+                f"The fluid '{operation_data_fluid}' in operation/data/fluid_type is different from "
+                f"'{fluid_name}' in operation/thermal_data/fluid, which is the one used."
+            )
+        return fluid_name
+
     def read_operation_data(self) -> Dict[str, Any]:
         """Read data for production operation registered in SCORE input file."""
         operation = self.input_content["operation"]["data"]
@@ -349,7 +366,7 @@ class ScoreInputReader:
             "name": self.input_content["operation"]["name"],
             "type": operation_type,
             "fluid_type": FluidType(operation["fluid"]),
-            "fluid": operation["fluid_type"],
+            "fluid": self._read_operation_fluid_name(),
             "duration": Scalar(
                 operation["duration"] * 30 if duration_unit == "month" else operation["duration"],
                 "d" if duration_unit == "month" else duration_unit,
@@ -396,15 +413,25 @@ class ScoreInputReader:
         return data
 
     def read_operation_fluid_data(self) -> Dict[str, Any]:
-        """Read data for the fluid for the operation registered in SCORE input file."""
+        """
+        Read data for the fluid for the operation registered in SCORE input file.
+        The gas-oil ratio and the gravities are only read for black-oil, the only model they define.
+        """
         fluid_data = self.input_content["operation"]["thermal_data"]
-        return {
+        fluid_model_type = ModelFluidType(fluid_data["fluid_type"])
+        operation_fluid_data = {
             "name": fluid_data["fluid"],
-            "fluid_model_type": ModelFluidType(fluid_data["fluid_type"]),
-            "gas_oil_ratio": Scalar(fluid_data["gas_oil_ratio"], GAS_OIL_RATIO_UNIT),
-            "api_gravity": Scalar(fluid_data["api_gravity"], FRACTION_UNIT),
-            "gas_gravity": Scalar(fluid_data["gas_gravity"], FRACTION_UNIT),
+            "fluid_model_type": fluid_model_type,
         }
+        if fluid_model_type == ModelFluidType.BLACK_OIL:
+            operation_fluid_data.update(
+                {
+                    "gas_oil_ratio": Scalar(fluid_data["gas_oil_ratio"], GAS_OIL_RATIO_UNIT),
+                    "api_gravity": Scalar(fluid_data["api_gravity"], FRACTION_UNIT),
+                    "gas_gravity": Scalar(fluid_data["gas_gravity"], FRACTION_UNIT),
+                }
+            )
+        return operation_fluid_data
 
     def read_operation_annuli_data(self) -> List[Dict[str, Any]]:
         """Read annuli data defined in operation in SCORE input file."""
