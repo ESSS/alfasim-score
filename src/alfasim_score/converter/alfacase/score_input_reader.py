@@ -361,11 +361,12 @@ class ScoreInputReader:
         """Read data for production operation registered in SCORE input file."""
         operation = self.input_content["operation"]["data"]
         operation_type = self.read_operation_type()
+        fluid_type = FluidType(operation["fluid"])
         duration_unit = operation.get("duration_unit", TIME_UNIT_SCORE)
         operation_data = {
             "name": self.input_content["operation"]["name"],
             "type": operation_type,
-            "fluid_type": FluidType(operation["fluid"]),
+            "fluid_type": fluid_type,
             "fluid": self._read_operation_fluid_name(),
             "duration": Scalar(
                 operation["duration"] * 30 if duration_unit == "month" else operation["duration"],
@@ -379,9 +380,11 @@ class ScoreInputReader:
             "flow_rate": Scalar(operation["flow_rate"], STD_VOLUMETRIC_FLOW_RATE_UNIT),
         }
         if operation_type == OperationType.PRODUCTION:
+            operation_data["lift_method"] = LiftMethod(operation["method"])
+        # the production of gas or water is defined only by the flow rate
+        if operation_type == OperationType.PRODUCTION and fluid_type == FluidType.OIL:
             operation_data.update(
                 {
-                    "lift_method": LiftMethod(operation["method"]),
                     "oil_flow_rate": Scalar(
                         operation["oil_flow_rate"], STD_VOLUMETRIC_FLOW_RATE_UNIT
                     ),

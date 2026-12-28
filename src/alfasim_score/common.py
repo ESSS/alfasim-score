@@ -42,6 +42,7 @@ class LiftMethod(str, Enum):
 
 # NOTE: Labels SCORE uses in operation/thermal_data/fluid_type for the fluids produced or injected.
 #       The annular fluids have other labels (e.g. FCBA and FPBA_BARITE), not used for the operation.
+#       SCN is a compositional fluid, whose composition is in the name (DFLT_SCN_<composition>).
 class ModelFluidType(str, Enum):
     BLACK_OIL = "BLACK_OIL"
     DRY_GAS = "DRY_GAS"
