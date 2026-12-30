@@ -30,7 +30,9 @@ from barril.units import Array
 from barril.units import Scalar
 from pathlib import Path
 
+from alfasim_score.common import FluidType
 from alfasim_score.common import LiftMethod
+from alfasim_score.common import ModelFluidType
 from alfasim_score.common import OperationType
 from alfasim_score.common import convert_api_gravity_to_oil_density
 from alfasim_score.common import convert_gas_gravity_to_gas_density
@@ -62,9 +64,42 @@ class ProductionOperationBuilder(BaseOperationBuilder):
         self.produced_fluid_data = self.score_data.reader.read_operation_fluid_data()
         self.assert_operation_type(self.operation_type)
 
+    def _get_produced_flow_rates(self) -> Dict[str, Scalar]:
+        """Get the flow rate of each phase according to the fluid produced."""
+        operation_data = self.score_data.operation_data
+        flow_rates = {
+            FLUID_GAS: NULL_VOLUMETRIC_FLOW_RATE,
+            FLUID_OIL: NULL_VOLUMETRIC_FLOW_RATE,
+            FLUID_WATER: NULL_VOLUMETRIC_FLOW_RATE,
+        }
+        if operation_data["fluid_type"] == FluidType.GAS:
+            flow_rates[FLUID_GAS] = operation_data["flow_rate"]
+        elif operation_data["fluid_type"] == FluidType.WATER:
+            flow_rates[FLUID_WATER] = operation_data["flow_rate"]
+        else:
+            flow_rates[FLUID_GAS] = (
+                operation_data["gas_oil_ratio"].GetValue() * operation_data["oil_flow_rate"]
+            )
+            flow_rates[FLUID_OIL] = operation_data["oil_flow_rate"]
+            flow_rates[FLUID_WATER] = operation_data["water_flow_rate"]
+        return flow_rates
+
+    def _get_initial_volume_fractions(self) -> InitialVolumeFractionsDescription:
+        """Get the initial volume fractions in the well according to the fluid produced."""
+        oil_fraction, gas_fraction, water_fraction = {
+            FluidType.OIL: (0.9, 0.1, 0.0),
+            FluidType.GAS: (0.0, 1.0, 0.0),
+            FluidType.WATER: (0.0, 0.0, 1.0),
+        }[self.score_data.operation_data["fluid_type"]]
+        return self.create_well_initial_volume_fractions(
+            Scalar(oil_fraction, FRACTION_UNIT),
+            Scalar(gas_fraction, FRACTION_UNIT),
+            Scalar(water_fraction, FRACTION_UNIT),
+        )
+
     def has_water(self, alfacase: CaseDescription) -> bool:
         """Check if the operation has water in the well."""
-        has_inlet_water = self.score_data.operation_data["water_flow_rate"].GetValue() > 0.0
+        has_inlet_water = self._get_produced_flow_rates()[FLUID_WATER].GetValue() > 0.0
         has_initial_water = np.any(
             alfacase.wells[0].initial_conditions.volume_fractions.table_length.fractions.get(
                 FLUID_WATER, 0.0
@@ -89,21 +124,23 @@ class ProductionOperationBuilder(BaseOperationBuilder):
         return valves
 
     def configure_pvt_model(self, alfacase: CaseDescription) -> None:
-        """Configure the black-oil fluid for the model."""
+        """Configure the PVT models, with the black-oil correlation when it is the produced fluid."""
         super().configure_pvt_model(alfacase)
-        alfacase.pvt_models.correlations = {
-            self.produced_fluid_data["name"]: PvtModelCorrelationDescription(
-                oil_density_std=convert_api_gravity_to_oil_density(
-                    self.produced_fluid_data["api_gravity"]
-                ),
-                gas_density_std=convert_gas_gravity_to_gas_density(
-                    self.produced_fluid_data["gas_gravity"]
-                ),
-                rs_sat=self.produced_fluid_data["gas_oil_ratio"],
-                h2s_mol_frac=H2S_MOLAR_FRACTION_DEFAULT,
-                co2_mol_frac=CO2_MOLAR_FRACTION_DEFAULT,
-            )
-        }
+        # the other fluid models are defined only by their PVT table
+        if self.produced_fluid_data["fluid_model_type"] == ModelFluidType.BLACK_OIL:
+            alfacase.pvt_models.correlations = {
+                self.produced_fluid_data["name"]: PvtModelCorrelationDescription(
+                    oil_density_std=convert_api_gravity_to_oil_density(
+                        self.produced_fluid_data["api_gravity"]
+                    ),
+                    gas_density_std=convert_gas_gravity_to_gas_density(
+                        self.produced_fluid_data["gas_gravity"]
+                    ),
+                    rs_sat=self.produced_fluid_data["gas_oil_ratio"],
+                    h2s_mol_frac=H2S_MOLAR_FRACTION_DEFAULT,
+                    co2_mol_frac=CO2_MOLAR_FRACTION_DEFAULT,
+                )
+            }
         if self.score_data.has_gas_lift():
             gas_lift_fluid = self.lift_method_data["fluid"]
             alfacase.pvt_models.tables[gas_lift_fluid] = Path(f"{gas_lift_fluid}.tab")
@@ -119,11 +156,7 @@ class ProductionOperationBuilder(BaseOperationBuilder):
                 0.6 * self.score_data.operation_data["flow_initial_pressure"],
                 self.score_data.operation_data["flow_initial_pressure"],
             ),
-            volume_fractions=self.create_well_initial_volume_fractions(
-                Scalar(0.9, FRACTION_UNIT),
-                Scalar(0.1, FRACTION_UNIT),
-                Scalar(0.0, FRACTION_UNIT),
-            ),
+            volume_fractions=self._get_initial_volume_fractions(),
             temperatures=self.create_well_initial_temperatures(
                 Scalar(formation_data["temperatures"][0], TEMPERATURE_UNIT),
                 self.score_data.operation_data["flow_initial_temperature"],
@@ -153,11 +186,8 @@ class ProductionOperationBuilder(BaseOperationBuilder):
                     temperature_input_type=MultiInputType.Constant,
                     source_type=MassSourceType.AllVolumetricFlowRates,
                     volumetric_flow_rates_std={
-                        FLUID_GAS: -1.0
-                        * self.score_data.operation_data["gas_oil_ratio"].GetValue()
-                        * self.score_data.operation_data["oil_flow_rate"],
-                        FLUID_OIL: -1.0 * self.score_data.operation_data["oil_flow_rate"],
-                        FLUID_WATER: -1.0 * self.score_data.operation_data["water_flow_rate"],
+                        phase: -1.0 * flow_rate
+                        for phase, flow_rate in self._get_produced_flow_rates().items()
                     },
                 ),
                 pvt_model=BASE_PVT_TABLE_NAME,

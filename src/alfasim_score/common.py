@@ -40,10 +40,14 @@ class LiftMethod(str, Enum):
     GAS_LIFT = "GASLIFT"
 
 
-# TODO 1992: need more examples of SCORE files to know the label for other models
-#       the model is in the file tree in the path operation/thermal_data/fluid_type
+# NOTE: Labels SCORE uses in operation/thermal_data/fluid_type for the fluids produced or injected.
+#       The annular fluids have other labels (e.g. FCBA and FPBA_BARITE), not used for the operation.
+#       SCN is a compositional fluid, whose composition is in the name (DFLT_SCN_<composition>).
 class ModelFluidType(str, Enum):
     BLACK_OIL = "BLACK_OIL"
+    DRY_GAS = "DRY_GAS"
+    SCN = "SCN"
+    DIESEL = "DIESEL"
     WATER = "Water"
 
 
